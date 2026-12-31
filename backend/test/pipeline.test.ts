@@ -1,16 +1,15 @@
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { loadConfig } from '../src/config.ts';
-import { Store } from '../src/db/store.ts';
+import type { ArtifactKind } from '../src/db/model.ts';
+import type { Store } from '../src/db/store.ts';
 import { buildApp } from '../src/http/app.ts';
 import { parseArchitecture, parseIdeas, parseRequirements, parseTestPlan } from '../src/pipeline/artifact-schemas.ts';
 import { STAGE_TIERS } from '../src/router/prompts.ts';
 import { StubRouterClient } from '../src/router/stub.ts';
 import { RouterError } from '../src/router/types.ts';
 import { idea, validReply } from './fixtures.ts';
+import { newDatabase, newStore, openStore } from './support/database.ts';
 
 const config = loadConfig({ SDLC_OWNER_TOKEN: 'tok' });
 const owner = { authorization: 'Bearer tok' };
@@ -19,12 +18,15 @@ let store: Store;
 let router: StubRouterClient;
 let app: FastifyInstance;
 
-beforeEach(() => {
-  store = new Store(':memory:');
+beforeEach(async () => {
+  store = await newStore();
   router = new StubRouterClient(validReply);
   app = buildApp({ config, store, router });
 });
-afterEach(() => app.close());
+afterEach(async () => {
+  await app.close();
+  await store.close();
+});
 
 const post = (url: string, payload: object = {}, headers: Record<string, string> = owner) =>
   app.inject({ method: 'POST', url, headers, payload });
@@ -78,13 +80,13 @@ describe('choosing an idea', () => {
     const { project, artifact } = res.json();
     expect(project).toMatchObject({ title: 'Habits', stack: 'vue', stage: 'ideate' });
     expect(artifact).toMatchObject({ kind: 'idea', version: 1, tier: 'local' });
-    expect(store.listProjects()).toHaveLength(1);
+    expect(await store.listProjects()).toHaveLength(1);
   });
 
   it('refuses an invalid idea and creates nothing', async () => {
     const res = await post('/api/projects/from-idea', { stack: 'vue', idea: { title: 'x' } });
     expect(res.statusCode).toBe(400);
-    expect(store.listProjects()).toHaveLength(0);
+    expect(await store.listProjects()).toHaveLength(0);
   });
 });
 
@@ -99,7 +101,7 @@ describe('ordering', () => {
     expect(router.calls).toHaveLength(0);
     await gen(id, 'requirements');
     expect((await gen(id, 'test_plan')).statusCode).toBe(409);
-    expect(store.listArtifacts(id).map((a) => a.kind)).toEqual(['idea', 'requirements']);
+    expect((await store.listArtifacts(id)).map((a) => a.kind)).toEqual(['idea', 'requirements']);
   });
 
   it('builds each stage from the latest previous artifact', async () => {
@@ -134,9 +136,8 @@ describe('stored artifacts', () => {
       expect(res.statusCode).toBe(201);
       expect(res.json()).toMatchObject({ kind, version: 1, tier: STAGE_TIERS[kind] });
     }
-    const [req, arch, plan] = ['requirements', 'architecture', 'test_plan'].map((k) =>
-      JSON.parse(store.latestArtifact(id, k as 'requirements')!.content),
-    );
+    const stored = async (kind: ArtifactKind) => JSON.parse((await store.latestArtifact(id, kind))!.content);
+    const [req, arch, plan] = [await stored('requirements'), await stored('architecture'), await stored('test_plan')];
     expect(parseRequirements(req).userStories[0]?.acceptanceCriteria.length).toBeGreaterThan(0);
     expect(parseArchitecture(arch).diagrams[0]?.mermaid).toMatch(/^flowchart/);
     expect(parseTestPlan(plan).ciWorkflow.path).toBe('.github/workflows/ci.yml');
@@ -218,7 +219,7 @@ describe('schema validation', () => {
     const res = await gen(id, 'test_plan');
     expect(res.statusCode).toBe(502);
     expect(res.json().message).toContain('AC-9.9');
-    expect(store.listArtifacts(id, 'test_plan')).toHaveLength(0);
+    expect(await store.listArtifacts(id, 'test_plan')).toHaveLength(0);
   });
 
   it('treats non-JSON router output as a failed generation', async () => {
@@ -227,7 +228,7 @@ describe('schema validation', () => {
     const res = await gen(id, 'requirements');
     expect(res.statusCode).toBe(502);
     expect(res.json().error).toBe('invalid_output');
-    expect(store.listArtifacts(id, 'requirements')).toHaveLength(0);
+    expect(await store.listArtifacts(id, 'requirements')).toHaveLength(0);
   });
 });
 
@@ -283,12 +284,12 @@ describe('failure handling', () => {
     const id = await newProject();
     await gen(id, 'requirements');
     await gen(id, 'architecture');
-    const before = store.listArtifacts(id);
+    const before = await store.listArtifacts(id);
     router.enqueue(err);
     const res = await gen(id, 'architecture', 'try again');
     expect(res.statusCode).toBe(status);
     expect(res.json()).toMatchObject({ error: code, message: expect.stringContaining('nothing was stored') });
-    expect(store.listArtifacts(id)).toEqual(before);
+    expect(await store.listArtifacts(id)).toEqual(before);
     // the pipeline recovers once the router is back
     expect((await gen(id, 'architecture')).json().version).toBe(2);
   });
@@ -311,24 +312,24 @@ describe('projects and stages', () => {
     expect(list.map((p: { id: number; stage: string }) => [p.id, p.stage])).toEqual([[a, 'build'], [b, 'ideate']]);
     const refused = await app.inject({ method: 'PATCH', url: `/api/projects/${b}`, payload: { stage: 'retro' } });
     expect(refused.statusCode).toBe(403);
-    expect(store.getProject(b)?.stage).toBe('ideate');
+    expect((await store.getProject(b))?.stage).toBe('ideate');
     expect((await app.inject({ method: 'PATCH', url: `/api/projects/${b}`, headers: owner, payload: { stage: 'done' } })).statusCode).toBe(400);
   });
 
-  it('keeps the stage after a restart (same database file, new app)', async () => {
-    const path = join(mkdtempSync(join(tmpdir(), 'sdlc-')), 'db.sqlite');
-    const first = new Store(path);
+  it('keeps the stage after a restart (same database, new app)', async () => {
+    const database = await newDatabase();
+    const first = await openStore(database);
     const a = buildApp({ config, store: first, router });
     const created = await a.inject({ method: 'POST', url: '/api/projects/from-idea', headers: owner, payload: { stack: 'go', idea: idea('Persist') } });
     const id = created.json().project.id;
     await a.inject({ method: 'PATCH', url: `/api/projects/${id}`, headers: owner, payload: { stage: 'design' } });
     await a.close();
-    first.close();
-    const second = new Store(path);
+    await first.close();
+    const second = await openStore(database);
     const b = buildApp({ config, store: second, router });
     expect((await b.inject({ url: '/api/projects', headers: owner })).json()).toMatchObject([{ id, stage: 'design' }]);
     await b.close();
-    second.close();
+    await second.close();
   });
 
   it('refuses a visitor on every pipeline endpoint', async () => {

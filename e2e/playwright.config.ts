@@ -25,11 +25,13 @@ export default defineConfig({
   ],
   webServer: [
     {
-      // The real backend with an in-memory database and a stubbed router.
+      // The real backend on a throwaway PostgreSQL, with a stubbed router.
       command: 'node e2e/stub-server.ts',
       cwd: '..',
       url: `http://127.0.0.1:${API_PORT}/api/me`,
       reuseExistingServer: false,
+      // Without it the server is killed at once and leaves its PostgreSQL running.
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
     },
     ui(OWNER_PORT, `Bearer ${OWNER_TOKEN}`),
     ui(VISITOR_PORT),

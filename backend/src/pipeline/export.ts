@@ -59,8 +59,9 @@ export interface ProjectZip {
 export const projectSlug = (project: Project): string => slug(project.title);
 
 /** The files of the project (ZIP and git repository alike), with paths relative to the project root. */
-export function buildProjectFiles(store: Store, project: Project): ZipEntry[] {
-  const latest = (kind: ArtifactKind) => store.latestArtifact(project.id, kind);
+export async function buildProjectFiles(store: Store, project: Project): Promise<ZipEntry[]> {
+  const artifacts = await store.latestArtifacts(project.id);
+  const latest = (kind: ArtifactKind) => artifacts.find((a) => a.kind === kind);
   const entries: ZipEntry[] = [];
   const manifest: Record<string, { version: number; tier: string; prompt: string | null; createdAt: string }> = {};
   const note = (a: Artifact) => (manifest[a.kind] = { version: a.version, tier: a.tier, prompt: a.prompt, createdAt: a.createdAt });
@@ -105,8 +106,8 @@ export function buildProjectFiles(store: Store, project: Project): ZipEntry[] {
  * (with each diagram as a .mmd file) and test plan, the CI workflow at its own path, the scaffold files at the
  * root, and artifacts.json listing the version and tier of each. Missing stages are simply left out.
  */
-export function buildProjectZip(store: Store, project: Project): ProjectZip {
+export async function buildProjectZip(store: Store, project: Project): Promise<ProjectZip> {
   const root = projectSlug(project);
-  const entries = buildProjectFiles(store, project).map((e) => ({ ...e, path: `${root}/${e.path}` }));
+  const entries = (await buildProjectFiles(store, project)).map((e) => ({ ...e, path: `${root}/${e.path}` }));
   return { filename: `${root}.zip`, data: zip(entries) };
 }

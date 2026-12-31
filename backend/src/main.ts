@@ -1,4 +1,5 @@
 import { ConfigError, loadConfig } from './config.ts';
+import { createPool } from './db/pool.ts';
 import { Store } from './db/store.ts';
 import { buildApp } from './http/app.ts';
 import { HttpRouterClient } from './router/http.ts';
@@ -19,7 +20,7 @@ if (process.env.ANTHROPIC_API_KEY) {
 
 const app = buildApp({
   config,
-  store: new Store(config.dbPath),
+  store: await Store.open(createPool()),
   router: new HttpRouterClient({ baseUrl: config.routerBaseUrl, token: config.routerToken }),
 });
 await app.listen({ host: config.host, port: config.port });

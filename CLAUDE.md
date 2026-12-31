@@ -15,9 +15,11 @@ router (H-012); the app holds no Claude API key. Vue 3 is used for the frontend.
 - Not reachable from the internet; stays within the homelab network rules.
 
 ## Stack, commands, layout
-TypeScript everywhere. Backend: Fastify + SQLite (`node:sqlite`, Node 24) in `backend/`; frontend: Vue 3 + Vite in
+TypeScript everywhere. Backend: Fastify + PostgreSQL (`pg`) on Node 24 in `backend/`; frontend: Vue 3 + Vite in
 `frontend/`; npm workspaces from the root.
 - `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` (the CI set; run all four before a PR), plus `npm run e2e` (Playwright, `e2e/`; `npm run screenshots` refreshes `docs/screenshots`).
+- Tests start their own throwaway PostgreSQL (`backend/test/support`), so `sudo apt install postgresql` once; never point them at a real database.
+- Database changes: a new numbered file in `backend/migrations/`; never edit one that is on `main`.
 - Config is env vars (`.env.example`); no Claude API key anywhere, generation only via `RouterClient`.
 - Tier per stage: `backend/src/router/prompts.ts`. Roles: `backend/src/http/roles.ts` (visitor writes get 403).
 - Details: `docs/architecture.md`. CI: `.github/workflows/ci.yml` (pull requests and `main`).

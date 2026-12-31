@@ -4,23 +4,27 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { loadConfig } from '../src/config.ts';
-import { Store } from '../src/db/store.ts';
+import type { Store } from '../src/db/store.ts';
 import { buildApp } from '../src/http/app.ts';
 import { StubRouterClient } from '../src/router/stub.ts';
+import { newStore } from './support/database.ts';
 
 let dir: string;
 let app: FastifyInstance;
+let store: Store;
 
-beforeAll(() => {
+beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'sdlc-static-'));
   mkdirSync(join(dir, 'assets'));
   writeFileSync(join(dir, 'index.html'), '<!doctype html><title>sdlc-studio</title>');
   writeFileSync(join(dir, 'assets', 'app-1234.js'), 'console.log(1)');
   writeFileSync(join(tmpdir(), 'sdlc-static-outside.txt'), 'outside');
-  app = buildApp({ config: loadConfig({ SDLC_STATIC_DIR: dir }), store: new Store(':memory:'), router: new StubRouterClient() });
+  store = await newStore();
+  app = buildApp({ config: loadConfig({ SDLC_STATIC_DIR: dir }), store, router: new StubRouterClient() });
 });
 afterAll(async () => {
   await app.close();
+  await store.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -54,7 +58,7 @@ describe('static frontend', () => {
   });
 
   it('is off when the folder has no index.html', async () => {
-    const api = buildApp({ config: loadConfig({ SDLC_STATIC_DIR: join(dir, 'assets') }), store: new Store(':memory:'), router: new StubRouterClient() });
+    const api = buildApp({ config: loadConfig({ SDLC_STATIC_DIR: join(dir, 'assets') }), store, router: new StubRouterClient() });
     expect((await api.inject({ method: 'GET', url: '/' })).statusCode).toBe(404);
     await api.close();
   });

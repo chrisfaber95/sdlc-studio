@@ -19,7 +19,8 @@ Captured from the running app against the real backend with a stubbed router (`n
 | ![Project tabs, version history and diagram](docs/screenshots/project.png) | ![Visitor view without controls](docs/screenshots/visitor.png) |
 
 ## Setup
-Needs Node 24.
+Needs Node 24 and PostgreSQL. Make a database whose owner is the role the app logs in as:
+`createuser sdlc_studio && createdb -O sdlc_studio sdlc_studio`. The app makes its tables itself when it starts.
 ```sh
 npm ci
 cp .env.example .env     # export the variables, or set them in your service unit
@@ -39,12 +40,14 @@ The owner is whoever sends `Authorization: Bearer $SDLC_OWNER_TOKEN` or, behind 
 | `SDLC_ROUTER_TOKEN` | empty | Token for the router |
 | `SDLC_OWNER_IDENTITIES` | empty | Comma separated Tailscale logins treated as owner (trusted only from a loopback peer) |
 | `SDLC_OWNER_TOKEN` | empty | Bearer token that grants owner access (CLI skill, scripts) |
-| `SDLC_DB_PATH` | `./data/sdlc-studio.db` | SQLite file |
+| `PGHOST`, `PGDATABASE`, `PGUSER` | those of `pg` | PostgreSQL; on the box `/var/run/postgresql` (unix socket), `sdlc_studio`, `sdlc_studio`, without a password |
 | `SDLC_STATIC_DIR` | `frontend/dist` | Built UI served next to the API; without an `index.html` there the server is API only |
 | `SDLC_URL` | none (required by the client) | Read by the `/new-project` client only: where the app runs, e.g. `http://127.0.0.1:8111` |
 
 ### Checks
 `npm run lint`, `npm run typecheck`, `npm test` and `npm run build` are the CI set (`npm run check` runs them all).
+The backend tests and the Playwright test start their own throwaway PostgreSQL on a temporary socket; that needs the
+Ubuntu package `postgresql` (its programs, not its running server).
 `npm run e2e` runs the Playwright test; install the browser once with `npx playwright install chromium`.
 
 ## Tailnet-only deployment
@@ -62,7 +65,7 @@ On the homelab box the app runs as `homelab-app-sdlc-studio.service` (unit and d
 Vue 3 UI ─┐
           ├─> Fastify API ──> pipeline ──> RouterClient ──> homelab LLM router (H-012)
 /new-project ─┘      │
-                     └──> SQLite (projects, append-only artifact versions)
+                     └──> PostgreSQL (projects, append-only artifact versions)
 ```
 - **Backend** (`backend/`): Fastify in TypeScript. `http/` has the routes and the role check, `pipeline/` the stage
   ordering, validators and ZIP writer, `db/` the store.
@@ -70,7 +73,8 @@ Vue 3 UI ─┐
   calls the homelab router, a stub is used in tests. `STAGE_TIERS` in `prompts.ts` picks local or Claude per stage,
   and each artifact records the tier that made it. A router failure or invalid output stores nothing and earlier
   versions stay.
-- **Storage**: SQLite via `node:sqlite`. Artifacts are append-only (triggers refuse UPDATE and DELETE), so steering a
+- **Storage**: PostgreSQL via `pg`, with numbered SQL files in `backend/migrations/` that run once, in order, when the
+  app starts. Artifacts are append-only (a trigger refuses UPDATE and DELETE), so steering a
   stage with an extra prompt adds a new version and the old ones stay viewable.
 - **Frontend** (`frontend/`): Vue 3 + Vite, no router or store library. Hash routes for the board, the idea list and
   a project; the UI hides what a visitor may not do, the server enforces it.
