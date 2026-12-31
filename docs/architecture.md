@@ -82,5 +82,5 @@ choosing, all four stages, steering with version history, the ZIP contents, the 
 visitor's read-only browsing and refused writes. `npm run screenshots` rewrites `docs/screenshots/` from the same setup.
 
 ## CI
-`ci/pull-request.yml` runs lint, typecheck, tests and build, and the Playwright test as a second job, on every pull request. Copy it to
-`.github/workflows/ci.yml` (the inbox cannot push workflow files).
+`.github/workflows/ci.yml` runs lint, typecheck, tests and build, and the Playwright test as a second job, on every pull
+request and every push to `main`. The homelab box deploys a commit on `main` only after its CI is green.

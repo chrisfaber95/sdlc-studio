@@ -20,7 +20,7 @@ TypeScript everywhere. Backend: Fastify + SQLite (`node:sqlite`, Node 24) in `ba
 - `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` (the CI set; run all four before a PR), plus `npm run e2e` (Playwright, `e2e/`; `npm run screenshots` refreshes `docs/screenshots`).
 - Config is env vars (`.env.example`); no Claude API key anywhere, generation only via `RouterClient`.
 - Tier per stage: `backend/src/router/prompts.ts`. Roles: `backend/src/http/roles.ts` (visitor writes get 403).
-- Details: `docs/architecture.md`. CI workflow lives in `ci/pull-request.yml` until installed as `.github/workflows/ci.yml`.
+- Details: `docs/architecture.md`. CI: `.github/workflows/ci.yml` (pull requests and `main`).
 
 ## Build kit
 Details and sources: `.claude/kit.md`. Delegate to these agents:
