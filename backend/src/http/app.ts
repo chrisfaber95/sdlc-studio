@@ -33,12 +33,13 @@ export function buildApp(deps: { config: Config; store: Store; router: RouterCli
     if (err instanceof SchemaError) return reply.code(400).send({ error: 'bad_request', message: err.message });
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status < 500) return reply.code(status).send({ error: 'bad_request', message: (err as Error).message });
+    console.error('Unexpected error:', err);
     return reply.code(500).send({ error: 'internal', message: 'Internal error' });
   });
 
   // Visitors only ever see example projects; everything else answers 404 so its existence is not leaked.
-  const visible = (req: FastifyRequest, reply: FastifyReply, id: unknown): Project | undefined => {
-    const project = store.getProject(Number(id));
+  const visible = async (req: FastifyRequest, reply: FastifyReply, id: unknown): Promise<Project | undefined> => {
+    const project = await store.getProject(Number(id));
     if (!project || (req.role !== 'owner' && !project.isExample)) {
       void reply.code(404).send({ error: 'not_found' });
       return undefined;
@@ -55,7 +56,7 @@ export function buildApp(deps: { config: Config; store: Store; router: RouterCli
   app.get('/api/projects/:id', async (req, reply) => visible(req, reply, (req.params as { id: string }).id));
 
   app.get('/api/projects/:id/artifacts', async (req, reply) => {
-    const project = visible(req, reply, (req.params as { id: string }).id);
+    const project = await visible(req, reply, (req.params as { id: string }).id);
     if (!project) return;
     const { kind } = req.query as { kind?: string };
     if (kind !== undefined && !isOneOf(ARTIFACT_KINDS, kind)) return bad(reply, 'unknown artifact kind');
@@ -89,13 +90,13 @@ export function buildApp(deps: { config: Config; store: Store; router: RouterCli
     if (b.tier !== undefined && !isOneOf(TIERS, b.tier)) return bad(reply, `tier must be one of ${TIERS.join(', ')}`);
     const p = extraPrompt(reply, b.prompt);
     if (!p.ok) return;
-    const res = pipeline.chooseIdea({ stack: b.stack, idea: b.idea, tier: b.tier ?? STAGE_TIERS.idea, prompt: p.value ?? null });
+    const res = await pipeline.chooseIdea({ stack: b.stack, idea: b.idea, tier: b.tier ?? STAGE_TIERS.idea, prompt: p.value ?? null });
     return reply.code(201).send(res);
   });
 
   // 3-6. Generate (or regenerate, as a new version) requirements, architecture or test plan.
   app.post('/api/projects/:id/generate/:kind', async (req, reply) => {
-    const project = visible(req, reply, (req.params as { id: string }).id);
+    const project = await visible(req, reply, (req.params as { id: string }).id);
     if (!project) return;
     const { kind } = req.params as { kind: string };
     if (!isOneOf(GENERATED_KINDS, kind)) return bad(reply, `kind must be one of ${GENERATED_KINDS.join(', ')}`);
@@ -105,19 +106,19 @@ export function buildApp(deps: { config: Config; store: Store; router: RouterCli
   });
 
   app.get('/api/projects/:id/artifacts/:kind/:version', async (req, reply) => {
-    const project = visible(req, reply, (req.params as { id: string }).id);
+    const project = await visible(req, reply, (req.params as { id: string }).id);
     if (!project) return;
     const { kind, version } = req.params as { kind: string; version: string };
     if (!isOneOf(ARTIFACT_KINDS, kind)) return bad(reply, 'unknown artifact kind');
-    const artifact = store.listArtifacts(project.id, kind).find((a) => a.version === Number(version));
+    const artifact = (await store.listArtifacts(project.id, kind)).find((a) => a.version === Number(version));
     return artifact ?? reply.code(404).send({ error: 'not_found' });
   });
 
   // One ZIP with the latest version of every artifact. A GET, so visitors may download example projects.
   app.get('/api/projects/:id/download', async (req, reply) => {
-    const project = visible(req, reply, (req.params as { id: string }).id);
+    const project = await visible(req, reply, (req.params as { id: string }).id);
     if (!project) return;
-    const { filename, data } = buildProjectZip(store, project);
+    const { filename, data } = await buildProjectZip(store, project);
     return reply
       .header('content-type', 'application/zip')
       .header('content-disposition', `attachment; filename="${filename}"`)
@@ -126,7 +127,7 @@ export function buildApp(deps: { config: Config; store: Store; router: RouterCli
 
   // Puts the latest version of every artifact in a new private GitHub repository (one commit). Once per project.
   app.post('/api/projects/:id/publish', async (req, reply) => {
-    const project = visible(req, reply, (req.params as { id: string }).id);
+    const project = await visible(req, reply, (req.params as { id: string }).id);
     if (!project) return;
     if (!publisher) {
       return reply.code(503).send({ error: 'publish_not_configured', message: 'Publishing is off: the server has no SDLC_GITHUB_TOKEN.' });
@@ -139,22 +140,22 @@ export function buildApp(deps: { config: Config; store: Store; router: RouterCli
     if (typeof name !== 'string' || !REPO_NAME.test(name) || /^\.+$/.test(name)) {
       return bad(reply, 'name must be 1-100 characters: letters, digits, dot, dash or underscore');
     }
-    const files = buildProjectFiles(store, project);
+    const files = await buildProjectFiles(store, project);
     if (!files.some((f) => f.path !== 'artifacts.json')) return bad(reply, 'Nothing to publish: the project has no artifacts yet.');
     const result = await publisher.publish({ name, description: `${project.title} (${project.stack}), generated by sdlc-studio`, files });
-    return reply.code(201).send(store.setRepoUrl(project.id, result.url));
+    return reply.code(201).send(await store.setRepoUrl(project.id, result.url));
   });
 
   app.post('/api/projects', async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
     if (typeof b.title !== 'string' || !b.title.trim() || b.title.length > 200) return bad(reply, 'title is required');
     if (!isOneOf(STACKS, b.stack)) return bad(reply, `stack must be one of ${STACKS.join(', ')}`);
-    const project = store.createProject({ title: b.title.trim(), stack: b.stack, isExample: b.isExample === true });
+    const project = await store.createProject({ title: b.title.trim(), stack: b.stack, isExample: b.isExample === true });
     return reply.code(201).send(project);
   });
 
   app.patch('/api/projects/:id', async (req, reply) => {
-    const project = visible(req, reply, (req.params as { id: string }).id);
+    const project = await visible(req, reply, (req.params as { id: string }).id);
     if (!project) return;
     const b = (req.body ?? {}) as Record<string, unknown>;
     if (b.stage !== undefined && !isOneOf(STAGES, b.stage)) return bad(reply, `stage must be one of ${STAGES.join(', ')}`);

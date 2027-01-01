@@ -9,7 +9,6 @@ export interface Config {
   ownerIdentities: string[];
   /** Shared secret for owner access without Tailscale identity headers (CLI, skill, tests). */
   ownerToken: string;
-  dbPath: string;
   /** GitHub token for "Publish to a private repo". Empty: publishing is switched off. */
   githubToken: string;
   /** Organisation to create repositories in. Empty: the token owner's own account. */
@@ -56,7 +55,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     routerToken: env.SDLC_ROUTER_TOKEN ?? '',
     ownerIdentities: list(env.SDLC_OWNER_IDENTITIES),
     ownerToken: env.SDLC_OWNER_TOKEN ?? '',
-    dbPath: env.SDLC_DB_PATH ?? './data/sdlc-studio.db',
     githubToken: (env.SDLC_GITHUB_TOKEN ?? '').trim(),
     githubOwner: (env.SDLC_GITHUB_OWNER ?? '').trim(),
     githubApiUrl: (env.SDLC_GITHUB_API_URL ?? 'https://api.github.com').trim().replace(/\/+$/, ''),

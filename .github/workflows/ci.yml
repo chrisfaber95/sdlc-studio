@@ -26,6 +26,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: PostgreSQL for the tests (they start their own server)
+        run: sudo apt-get update && sudo apt-get install -y postgresql
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
@@ -42,6 +44,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: PostgreSQL for the tests (they start their own server)
+        run: sudo apt-get update && sudo apt-get install -y postgresql
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e
       - uses: actions/upload-artifact@v4

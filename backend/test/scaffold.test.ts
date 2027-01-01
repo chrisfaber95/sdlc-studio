@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { loadConfig } from '../src/config.ts';
 import { STACKS } from '../src/db/model.ts';
-import { Store } from '../src/db/store.ts';
+import type { Store } from '../src/db/store.ts';
 import { buildApp } from '../src/http/app.ts';
 import { parseScaffold } from '../src/pipeline/artifact-schemas.ts';
 import { unzip } from '../src/pipeline/zip.ts';
@@ -10,6 +10,7 @@ import { STAGE_TIERS } from '../src/router/prompts.ts';
 import { StubRouterClient } from '../src/router/stub.ts';
 import { RouterError } from '../src/router/types.ts';
 import { idea, SCAFFOLD_FILES, validReply } from './fixtures.ts';
+import { newStore } from './support/database.ts';
 
 const config = loadConfig({ SDLC_OWNER_TOKEN: 'tok' });
 const owner = { authorization: 'Bearer tok' };
@@ -17,12 +18,15 @@ const owner = { authorization: 'Bearer tok' };
 let store: Store;
 let router: StubRouterClient;
 let app: FastifyInstance;
-beforeEach(() => {
-  store = new Store(':memory:');
+beforeEach(async () => {
+  store = await newStore();
   router = new StubRouterClient(validReply);
   app = buildApp({ config, store, router });
 });
-afterEach(() => app.close());
+afterEach(async () => {
+  await app.close();
+  await store.close();
+});
 
 const post = (url: string, payload: object = {}, headers: Record<string, string> = owner) =>
   app.inject({ method: 'POST', url, headers, payload });

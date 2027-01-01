@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StudioApiError, StudioClient } from '../src/client/studio-client.ts';
 import { loadConfig } from '../src/config.ts';
-import { Store } from '../src/db/store.ts';
+import type { Store } from '../src/db/store.ts';
 import { buildApp } from '../src/http/app.ts';
 import { unzip } from '../src/pipeline/zip.ts';
 import { STAGE_TIERS } from '../src/router/prompts.ts';
 import { StubRouterClient } from '../src/router/stub.ts';
 import { validReply } from './fixtures.ts';
+import { newStore } from './support/database.ts';
 
 let app: FastifyInstance;
 let store: Store;
@@ -18,12 +19,15 @@ let router: StubRouterClient;
 let baseUrl: string;
 
 beforeEach(async () => {
-  store = new Store(':memory:');
+  store = await newStore();
   router = new StubRouterClient(validReply);
   app = buildApp({ config: loadConfig({ SDLC_OWNER_TOKEN: 'tok' }), store, router });
   baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
 });
-afterEach(() => app.close());
+afterEach(async () => {
+  await app.close();
+  await store.close();
+});
 
 describe('StudioClient against the running backend (stubbed router)', () => {
   it('takes an idea to a ZIP, lists the project in its stage and versions a steered regeneration', async () => {
@@ -70,7 +74,7 @@ describe('StudioClient against the running backend (stubbed router)', () => {
       await expect(c.ideas({ stack: 'go', topic: 't', effort: 'small' })).rejects.toMatchObject({ status: 403 });
       await expect(c.chooseIdea({ stack: 'go', idea: validIdea() })).rejects.toBeInstanceOf(StudioApiError);
     }
-    expect(store.listProjects()).toHaveLength(0);
+    expect(await store.listProjects()).toHaveLength(0);
     expect(router.calls).toHaveLength(0);
   });
 });

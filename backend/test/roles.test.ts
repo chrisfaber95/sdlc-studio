@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { loadConfig } from '../src/config.ts';
-import { Store } from '../src/db/store.ts';
+import type { Store } from '../src/db/store.ts';
 import { buildApp } from '../src/http/app.ts';
 import { StubRouterClient } from '../src/router/stub.ts';
+import { newStore } from './support/database.ts';
 
 const config = loadConfig({ SDLC_OWNER_IDENTITIES: 'chris@example.com', SDLC_OWNER_TOKEN: 'secret-token' });
 const owner = { authorization: 'Bearer secret-token' };
@@ -13,14 +14,17 @@ let store: Store;
 let exampleId: number;
 let privateId: number;
 
-beforeEach(() => {
-  store = new Store(':memory:');
-  exampleId = store.createProject({ title: 'demo', stack: 'vue', isExample: true }).id;
-  privateId = store.createProject({ title: 'secret idea', stack: 'go' }).id;
-  for (const id of [exampleId, privateId]) store.addArtifact({ projectId: id, kind: 'idea', content: 'c', tier: 'local' });
+beforeEach(async () => {
+  store = await newStore();
+  exampleId = (await store.createProject({ title: 'demo', stack: 'vue', isExample: true })).id;
+  privateId = (await store.createProject({ title: 'secret idea', stack: 'go' })).id;
+  for (const id of [exampleId, privateId]) await store.addArtifact({ projectId: id, kind: 'idea', content: 'c', tier: 'local' });
   app = buildApp({ config, store, router: new StubRouterClient() });
 });
-afterEach(() => app.close());
+afterEach(async () => {
+  await app.close();
+  await store.close();
+});
 
 const call = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, headers = {}, payload?: object) =>
   app.inject({ method, url, headers, ...(payload && { payload }) });
@@ -42,6 +46,10 @@ describe('visitor', () => {
     expect((await call('GET', `/api/projects/${privateId}/artifacts`)).statusCode).toBe(404);
   });
 
+  it.each(['abc', '1.5', '0', '-1', '99999999999'])('gets 404 for the impossible project id %s', async (id) => {
+    expect((await call('GET', `/api/projects/${id}`)).statusCode).toBe(404);
+  });
+
   it.each(['POST', 'PUT', 'PATCH', 'DELETE'] as const)('is refused with 403 on %s, whatever the path', async (method) => {
     for (const url of ['/api/projects', `/api/projects/${exampleId}`, `/api/projects/${exampleId}/generate`, '/nowhere']) {
       expect((await call(method, url, {}, { title: 'x', stack: 'go', stage: 'retro' })).statusCode).toBe(403);
@@ -50,8 +58,8 @@ describe('visitor', () => {
 
   it('cannot move a project, and nothing changes', async () => {
     await call('PATCH', `/api/projects/${exampleId}`, {}, { stage: 'retro' });
-    expect(store.getProject(exampleId)?.stage).toBe('ideate');
-    expect(store.listProjects()).toHaveLength(2);
+    expect((await store.getProject(exampleId))?.stage).toBe('ideate');
+    expect(await store.listProjects()).toHaveLength(2);
   });
 
   it('is not made owner by a Tailscale header from a non-loopback peer', async () => {
@@ -107,7 +115,7 @@ describe('owner', () => {
     const id = created.json().id;
     const moved = await call('PATCH', `/api/projects/${id}`, owner, { stage: 'build' });
     expect(moved.json().stage).toBe('build');
-    expect(store.getProject(id)?.stage).toBe('build');
+    expect((await store.getProject(id))?.stage).toBe('build');
   });
 
   it('gets 400 for invalid input', async () => {

@@ -96,10 +96,10 @@ export class Pipeline {
   }
 
   /** Choosing an idea creates the project, in stage "ideate", with the idea as artifact version 1. */
-  chooseIdea(input: { stack: Stack; idea: unknown; tier: Tier; prompt?: string | null }): { project: Project; artifact: Artifact } {
+  async chooseIdea(input: { stack: Stack; idea: unknown; tier: Tier; prompt?: string | null }): Promise<{ project: Project; artifact: Artifact }> {
     const idea = parseIdea(input.idea);
-    const project = this.#store.createProject({ title: idea.title, stack: input.stack, stage: 'ideate' });
-    const artifact = this.#store.addArtifact({
+    const project = await this.#store.createProject({ title: idea.title, stack: input.stack, stage: 'ideate' });
+    const artifact = await this.#store.addArtifact({
       projectId: project.id,
       kind: 'idea',
       content: JSON.stringify(idea),
@@ -115,7 +115,7 @@ export class Pipeline {
    */
   async generate(project: Project, kind: GeneratedKind, extraPrompt?: string): Promise<Artifact> {
     const prevKind = PREVIOUS[kind];
-    const prev = this.#store.latestArtifact(project.id, prevKind);
+    const prev = await this.#store.latestArtifact(project.id, prevKind);
     if (!prev) {
       throw new PipelineError('missing_previous_stage', 409, `Generate ${prevKind} first: ${kind} is built from it.`);
     }
@@ -129,7 +129,7 @@ export class Pipeline {
           : [];
     let requirements: Requirements | undefined;
     for (const [k, label] of extra) {
-      const a = this.#store.latestArtifact(project.id, k);
+      const a = await this.#store.latestArtifact(project.id, k);
       if (!a) throw new PipelineError('missing_previous_stage', 409, `Generate ${k} first: ${kind} is built from it.`);
       if (k === 'requirements') requirements = JSON.parse(a.content) as Requirements;
       inputs.push({ label, json: a.content });

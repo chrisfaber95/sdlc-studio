@@ -1,15 +1,34 @@
 # Architecture and access model
 
 ## Layout
-- `backend/`: Fastify + SQLite (`node:sqlite`) in TypeScript. `src/config.ts` (env), `src/db/` (schema, store),
+- `backend/`: Fastify + PostgreSQL (`pg`) in TypeScript. `src/config.ts` (env), `src/db/` (pool, migrations, store),
   `src/router/` (router client), `src/http/` (roles, routes).
 - `frontend/`: Vue 3 + Vite app (`src/views`, `src/components`, `src/api.ts`). In development Vite proxies `/api` to the
   backend. The UI decides what to show from `GET /api/me`; the permission itself is enforced by the server.
 
 ## Data
 - `projects`: id, title, stack, stage (`ideate|spec|design|build|ship|retro`), is_example.
-- `artifacts`: project, kind, version, content, prompt, tier (`local|claude`), created_at. Append-only: database
-  triggers refuse UPDATE and DELETE, so a regeneration is a new version.
+- `artifacts`: project, kind, version, content, prompt, tier (`local|claude`), created_at. Append-only: a database
+  trigger refuses UPDATE, DELETE and TRUNCATE, so a regeneration is a new version.
+- **Connection**: the standard variables `PGHOST`, `PGDATABASE` and `PGUSER`. On the box that is the unix socket
+  (`/var/run/postgresql`) with peer authentication, so there is no password. The role owns its database and needs nothing else.
+- **Migrations**: `backend/migrations/NNN_name.sql`, numbered from 001 without gaps. `src/db/migrate.ts` runs the ones the
+  database has not had yet, in order and in one transaction, before the app listens; `schema_migrations` remembers them.
+  A lock keeps two processes from doing it together. An older release starts on a database that is already further.
+
+### Import of the old SQLite file (temporary)
+Until this release the data was in one SQLite file. This command copies it, with the `PG*` variables of the app:
+```sh
+node backend/dist/legacy/import-sqlite.js /var/lib/sdlc-studio/sdlc-studio.db
+```
+- It opens the old file read-only and copies every project and artifact version, with ids and times, in one transaction.
+- It compares the counts. When they differ, a row is refused, or the database already has other projects, it imports
+  nothing and exits with 1.
+- `sqlite_import` remembers that it was done: a second run changes nothing and exits with 0, also when the file is gone.
+- Run it as the account that owns the old file (reading a file in WAL mode needs to write next to it), with the app stopped.
+
+To be removed once the old file is gone: `backend/src/legacy/`, `backend/test/import-sqlite.test.ts`, this section, and the
+table `sqlite_import` (by a new migration). Nothing else uses `node:sqlite`.
 
 ## Router
 Every generation goes through the homelab LLM router (H-012) via `RouterClient`. `HttpRouterClient` is the real
@@ -75,7 +94,7 @@ refuses `0.0.0.0`/`::`. Expose it with `tailscale serve` (never `tailscale funne
 address. Do not forward the port on the router or open it in the firewall.
 
 ## End-to-end test
-`e2e/` (`npm run e2e`) starts the real backend with an in-memory database and a stubbed router (`e2e/stub-server.ts`)
+`e2e/` (`npm run e2e`) starts the real backend on a throwaway PostgreSQL with a stubbed router (`e2e/stub-server.ts`)
 plus two Vite dev servers: one whose proxy authenticates as the owner (standing in for Tailscale Serve, since a plain
 download link cannot carry a header) and one without credentials for the visitor. `studio.spec.ts` covers ideas,
 choosing, all four stages, steering with version history, the ZIP contents, the board move after a reload, and the
@@ -83,4 +102,5 @@ visitor's read-only browsing and refused writes. `npm run screenshots` rewrites 
 
 ## CI
 `.github/workflows/ci.yml` runs lint, typecheck, tests and build, and the Playwright test as a second job, on every pull
-request and every push to `main`. The homelab box deploys a commit on `main` only after its CI is green.
+request and every push to `main`. Both jobs install the package `postgresql`; the tests start their own server. The
+homelab box deploys a commit on `main` only after its CI is green.

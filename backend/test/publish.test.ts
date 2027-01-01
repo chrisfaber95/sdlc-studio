@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { loadConfig } from '../src/config.ts';
-import { Store } from '../src/db/store.ts';
+import type { Store } from '../src/db/store.ts';
 import { GithubPublisher, PublishError } from '../src/github/publisher.ts';
 import type { PublishRequest, Publisher } from '../src/github/publisher.ts';
 import { buildApp } from '../src/http/app.ts';
 import { StubRouterClient } from '../src/router/stub.ts';
 import { idea, validReply } from './fixtures.ts';
+import { newStore } from './support/database.ts';
 
 const owner = { authorization: 'Bearer tok' };
 const config = loadConfig({ SDLC_OWNER_TOKEN: 'tok' });
@@ -24,12 +25,15 @@ class StubPublisher implements Publisher {
 let store: Store;
 let publisher: StubPublisher;
 let app: FastifyInstance;
-beforeEach(() => {
-  store = new Store(':memory:');
+beforeEach(async () => {
+  store = await newStore();
   publisher = new StubPublisher();
   app = buildApp({ config, store, router: new StubRouterClient(validReply), publisher });
 });
-afterEach(() => app.close());
+afterEach(async () => {
+  await app.close();
+  await store.close();
+});
 
 const post = (url: string, payload: object = {}, headers: Record<string, string> = owner) =>
   app.inject({ method: 'POST', url, headers, payload });
@@ -69,7 +73,7 @@ describe('POST /api/projects/:id/publish', () => {
   });
 
   it('refuses a project without artifacts', async () => {
-    const p = store.createProject({ title: 'Empty', stack: 'go' });
+    const p = await store.createProject({ title: 'Empty', stack: 'go' });
     expect((await post(`/api/projects/${p.id}/publish`)).statusCode).toBe(400);
   });
 
@@ -84,7 +88,7 @@ describe('POST /api/projects/:id/publish', () => {
     expect((await post(`/api/projects/${id}/publish`)).statusCode).toBe(409);
     publisher.error = new PublishError('unauthorized', 'no');
     expect((await post(`/api/projects/${id}/publish`)).statusCode).toBe(502);
-    expect(store.getProject(id)!.repoUrl).toBeNull();
+    expect((await store.getProject(id))!.repoUrl).toBeNull();
   });
 
   it('answers 503 without a GitHub token and reports canPublish', async () => {

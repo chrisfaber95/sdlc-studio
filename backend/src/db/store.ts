@@ -1,32 +1,55 @@
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { SCHEMA } from './schema.ts';
+import type pg from 'pg';
+import { migrate } from './migrate.ts';
 import type { Artifact, ArtifactKind, Project, Stack, Stage, Tier } from './model.ts';
+import { inTransaction } from './pool.ts';
 
-type Row = Record<string, unknown>;
+interface ProjectRow {
+  id: number;
+  title: string;
+  stack: Stack;
+  stage: Stage;
+  is_example: boolean;
+  repo_url: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
 
-const toProject = (r: Row): Project => ({
-  id: r.id as number,
-  title: r.title as string,
-  stack: r.stack as Stack,
-  stage: r.stage as Stage,
-  isExample: r.is_example === 1,
-  repoUrl: (r.repo_url as string | null) ?? null,
-  createdAt: r.created_at as string,
-  updatedAt: r.updated_at as string,
+interface ArtifactRow {
+  id: number;
+  project_id: number;
+  kind: ArtifactKind;
+  version: number;
+  content: string;
+  prompt: string | null;
+  tier: Tier;
+  created_at: Date;
+}
+
+const toProject = (r: ProjectRow): Project => ({
+  id: r.id,
+  title: r.title,
+  stack: r.stack,
+  stage: r.stage,
+  isExample: r.is_example,
+  repoUrl: r.repo_url,
+  createdAt: r.created_at.toISOString(),
+  updatedAt: r.updated_at.toISOString(),
 });
 
-const toArtifact = (r: Row): Artifact => ({
-  id: r.id as number,
-  projectId: r.project_id as number,
-  kind: r.kind as ArtifactKind,
-  version: r.version as number,
-  content: r.content as string,
-  prompt: (r.prompt as string | null) ?? null,
-  tier: r.tier as Tier,
-  createdAt: r.created_at as string,
+const toArtifact = (r: ArtifactRow): Artifact => ({
+  id: r.id,
+  projectId: r.project_id,
+  kind: r.kind,
+  version: r.version,
+  content: r.content,
+  prompt: r.prompt,
+  tier: r.tier,
+  createdAt: r.created_at.toISOString(),
 });
+
+const MAX_ID = 2 ** 31 - 1;
+/** PostgreSQL gives an error for an id that is not an integer; to a caller it is simply an id that does not exist. */
+const isId = (id: number): boolean => Number.isInteger(id) && id > 0 && id <= MAX_ID;
 
 export interface NewProject {
   title: string;
@@ -44,108 +67,107 @@ export interface NewArtifact {
 }
 
 export class Store {
-  readonly #db: DatabaseSync;
+  readonly #pool: pg.Pool;
   readonly #now: () => Date;
 
-  constructor(path: string, now: () => Date = () => new Date()) {
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-    this.#db = new DatabaseSync(path);
-    this.#db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
-    this.#db.exec(SCHEMA);
-    // Databases created before publishing existed lack this column.
-    const columns = this.#db.prepare('PRAGMA table_info(projects)').all();
-    if (!columns.some((c) => c.name === 'repo_url')) this.#db.exec('ALTER TABLE projects ADD COLUMN repo_url TEXT');
+  constructor(pool: pg.Pool, now: () => Date = () => new Date()) {
+    this.#pool = pool;
     this.#now = now;
   }
 
-  close(): void {
-    this.#db.close();
+  /** Brings the database up to date and gives a store on it. */
+  static async open(pool: pg.Pool, now?: () => Date): Promise<Store> {
+    await migrate(pool);
+    return new Store(pool, now);
   }
 
-  createProject(input: NewProject): Project {
-    const ts = this.#now().toISOString();
-    const res = this.#db
-      .prepare(
-        'INSERT INTO projects (title, stack, stage, is_example, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-      )
-      .run(input.title, input.stack, input.stage ?? 'ideate', input.isExample ? 1 : 0, ts, ts);
-    return this.getProject(Number(res.lastInsertRowid))!;
+  async close(): Promise<void> {
+    await this.#pool.end();
   }
 
-  getProject(id: number): Project | undefined {
-    const r = this.#db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
-    return r ? toProject(r) : undefined;
+  async #projects(sql: string, values: unknown[] = []): Promise<Project[]> {
+    return (await this.#pool.query<ProjectRow>(sql, values)).rows.map(toProject);
   }
 
-  listProjects(opts: { examplesOnly?: boolean } = {}): Project[] {
-    const sql = `SELECT * FROM projects ${opts.examplesOnly ? 'WHERE is_example = 1' : ''} ORDER BY id`;
-    return this.#db.prepare(sql).all().map(toProject);
+  async #artifacts(sql: string, values: unknown[]): Promise<Artifact[]> {
+    return (await this.#pool.query<ArtifactRow>(sql, values)).rows.map(toArtifact);
   }
 
-  updateProject(id: number, patch: { title?: string; stage?: Stage; isExample?: boolean }): Project | undefined {
-    const cur = this.getProject(id);
-    if (!cur) return undefined;
-    this.#db
-      .prepare('UPDATE projects SET title = ?, stage = ?, is_example = ?, updated_at = ? WHERE id = ?')
-      .run(
-        patch.title ?? cur.title,
-        patch.stage ?? cur.stage,
-        (patch.isExample ?? cur.isExample) ? 1 : 0,
-        this.#now().toISOString(),
-        id,
-      );
-    return this.getProject(id);
+  async createProject(input: NewProject): Promise<Project> {
+    const [project] = await this.#projects(
+      `INSERT INTO projects (title, stack, stage, is_example, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $5) RETURNING *`,
+      [input.title, input.stack, input.stage ?? 'ideate', input.isExample ?? false, this.#now()],
+    );
+    return project!;
   }
 
-  setRepoUrl(id: number, repoUrl: string): Project | undefined {
-    this.#db.prepare('UPDATE projects SET repo_url = ?, updated_at = ? WHERE id = ?').run(repoUrl, this.#now().toISOString(), id);
-    return this.getProject(id);
+  async getProject(id: number): Promise<Project | undefined> {
+    if (!isId(id)) return undefined;
+    return (await this.#projects('SELECT * FROM projects WHERE id = $1', [id]))[0];
+  }
+
+  async listProjects(opts: { examplesOnly?: boolean } = {}): Promise<Project[]> {
+    return this.#projects(`SELECT * FROM projects ${opts.examplesOnly ? 'WHERE is_example' : ''} ORDER BY id`);
+  }
+
+  async updateProject(
+    id: number,
+    patch: { title?: string; stage?: Stage; isExample?: boolean },
+  ): Promise<Project | undefined> {
+    const [project] = await this.#projects(
+      `UPDATE projects SET title = COALESCE($2, title), stage = COALESCE($3, stage),
+         is_example = COALESCE($4, is_example), updated_at = $5
+       WHERE id = $1 RETURNING *`,
+      [id, patch.title, patch.stage, patch.isExample, this.#now()],
+    );
+    return project;
+  }
+
+  async setRepoUrl(id: number, repoUrl: string): Promise<Project | undefined> {
+    const [project] = await this.#projects(
+      'UPDATE projects SET repo_url = $2, updated_at = $3 WHERE id = $1 RETURNING *',
+      [id, repoUrl, this.#now()],
+    );
+    return project;
   }
 
   /** Appends a new version of an artifact. Earlier versions are never touched. */
-  addArtifact(input: NewArtifact): Artifact {
-    const db = this.#db;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const max = db
-        .prepare('SELECT COALESCE(MAX(version), 0) AS v FROM artifacts WHERE project_id = ? AND kind = ?')
-        .get(input.projectId, input.kind);
-      const version = (max!.v as number) + 1;
-      const res = db
-        .prepare(
-          'INSERT INTO artifacts (project_id, kind, version, content, prompt, tier, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        )
-        .run(
-          input.projectId,
-          input.kind,
-          version,
-          input.content,
-          input.prompt ?? null,
-          input.tier,
-          this.#now().toISOString(),
-        );
-      db.exec('COMMIT');
-      return toArtifact(db.prepare('SELECT * FROM artifacts WHERE id = ?').get(Number(res.lastInsertRowid))!);
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+  async addArtifact(input: NewArtifact): Promise<Artifact> {
+    return inTransaction(this.#pool, async (client) => {
+      // Locks the project, so that two versions added at the same time get their own number.
+      await client.query('SELECT id FROM projects WHERE id = $1 FOR UPDATE', [input.projectId]);
+      const { rows } = await client.query<ArtifactRow>(
+        `INSERT INTO artifacts (project_id, kind, version, content, prompt, tier, created_at)
+         SELECT $1, $2, COALESCE(MAX(version), 0) + 1, $3, $4, $5, $6::timestamptz FROM artifacts WHERE project_id = $1 AND kind = $2
+         RETURNING *`,
+        [input.projectId, input.kind, input.content, input.prompt ?? null, input.tier, this.#now()],
+      );
+      return toArtifact(rows[0]!);
+    });
   }
 
   /** All versions, oldest first. */
-  listArtifacts(projectId: number, kind?: ArtifactKind): Artifact[] {
-    const rows = kind
-      ? this.#db
-          .prepare('SELECT * FROM artifacts WHERE project_id = ? AND kind = ? ORDER BY kind, version')
-          .all(projectId, kind)
-      : this.#db.prepare('SELECT * FROM artifacts WHERE project_id = ? ORDER BY kind, version').all(projectId);
-    return rows.map(toArtifact);
+  async listArtifacts(projectId: number, kind?: ArtifactKind): Promise<Artifact[]> {
+    return this.#artifacts(
+      `SELECT * FROM artifacts WHERE project_id = $1 ${kind ? 'AND kind = $2' : ''} ORDER BY kind, version`,
+      kind ? [projectId, kind] : [projectId],
+    );
   }
 
-  latestArtifact(projectId: number, kind: ArtifactKind): Artifact | undefined {
-    const r = this.#db
-      .prepare('SELECT * FROM artifacts WHERE project_id = ? AND kind = ? ORDER BY version DESC LIMIT 1')
-      .get(projectId, kind);
-    return r ? toArtifact(r) : undefined;
+  async latestArtifact(projectId: number, kind: ArtifactKind): Promise<Artifact | undefined> {
+    const [artifact] = await this.#artifacts(
+      'SELECT * FROM artifacts WHERE project_id = $1 AND kind = $2 ORDER BY version DESC LIMIT 1',
+      [projectId, kind],
+    );
+    return artifact;
+  }
+
+  /** The latest version of every kind, all read at the same moment. */
+  async latestArtifacts(projectId: number): Promise<Artifact[]> {
+    return this.#artifacts(
+      'SELECT DISTINCT ON (kind) * FROM artifacts WHERE project_id = $1 ORDER BY kind, version DESC',
+      [projectId],
+    );
   }
 }

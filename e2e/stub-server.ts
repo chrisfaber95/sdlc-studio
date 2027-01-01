@@ -1,15 +1,18 @@
-// Backend for the browser tests: the real app and an in-memory database, with the router replaced by a stub.
+// Backend for the browser tests: the real app on a throwaway PostgreSQL, with the router replaced by a stub.
 // Seeds one finished example project and one private project so the visitor checks have something to browse (and not to see).
 import { loadConfig } from '../backend/src/config.ts';
+import { createPool } from '../backend/src/db/pool.ts';
 import { Store } from '../backend/src/db/store.ts';
 import { buildApp } from '../backend/src/http/app.ts';
 import { StubRouterClient } from '../backend/src/router/stub.ts';
 import { API_PORT, OWNER_TOKEN } from './config.ts';
 import { validReply } from '../backend/test/fixtures.ts';
+import { createDatabase, ThrowawayPostgres } from '../backend/test/support/throwaway-postgres.ts';
 
-
-const store = new Store(':memory:');
-store.createProject({ title: 'Private draft', stack: 'go' });
+const server = await ThrowawayPostgres.start();
+process.once('SIGTERM', () => void server.stop().finally(() => process.exit()));
+const store = await Store.open(createPool(await createDatabase(server.socketDir)));
+await store.createProject({ title: 'Private draft', stack: 'go' });
 
 const app = buildApp({ config: loadConfig({ SDLC_OWNER_TOKEN: OWNER_TOKEN }), store, router: new StubRouterClient(validReply) });
 
@@ -23,6 +26,6 @@ const post = async (url: string, payload: object) => {
 const { ideas } = await post('/api/ideas', { stack: 'typescript', topic: 'habits', effort: 'small' });
 const { project } = await post('/api/projects/from-idea', { stack: 'typescript', idea: ideas[0] });
 for (const kind of ['requirements', 'architecture', 'test_plan', 'scaffold']) await post(`/api/projects/${project.id}/generate/${kind}`, {});
-store.updateProject(project.id, { title: 'Habit tracker (example)', stage: 'ship', isExample: true });
+await store.updateProject(project.id, { title: 'Habit tracker (example)', stage: 'ship', isExample: true });
 
 await app.listen({ host: '127.0.0.1', port: API_PORT });
