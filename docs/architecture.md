@@ -16,20 +16,6 @@
   database has not had yet, in order and in one transaction, before the app listens; `schema_migrations` remembers them.
   A lock keeps two processes from doing it together. An older release starts on a database that is already further.
 
-### Import of the old SQLite file (temporary)
-Until this release the data was in one SQLite file. This command copies it, with the `PG*` variables of the app:
-```sh
-node backend/dist/legacy/import-sqlite.js /var/lib/sdlc-studio/sdlc-studio.db
-```
-- It opens the old file read-only and copies every project and artifact version, with ids and times, in one transaction.
-- It compares the counts. When they differ, a row is refused, or the database already has other projects, it imports
-  nothing and exits with 1.
-- `sqlite_import` remembers that it was done: a second run changes nothing and exits with 0, also when the file is gone.
-- Run it as the account that owns the old file (reading a file in WAL mode needs to write next to it), with the app stopped.
-
-To be removed once the old file is gone: `backend/src/legacy/`, `backend/test/import-sqlite.test.ts`, this section, and the
-table `sqlite_import` (by a new migration). Nothing else uses `node:sqlite`.
-
 ## Router
 Every generation goes through the homelab LLM router (H-012) via `RouterClient`. `HttpRouterClient` is the real
 implementation, `StubRouterClient` is for tests. Each result carries the tier that served it; failures are a typed
